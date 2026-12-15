@@ -74,6 +74,15 @@ h2{font-size:1rem;margin:2rem 0 .75rem}
 #login{text-align:center;padding:30vh 1.25rem 0}
 #login button{background:var(--ok);color:#fff;border-color:var(--ok);font-weight:700;padding:.7rem 1.4rem}
 footer{margin-top:2rem;text-align:center}
+.tags{flex:1;min-width:7rem;font-size:.82rem}
+.evo-controls{margin-bottom:.8rem}
+.chips{display:flex;flex-wrap:wrap;gap:.35rem;margin-bottom:.6rem}
+.chip{padding:.2rem .65rem;font-size:.85rem}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.evo-row{display:flex;gap:.5rem}
+.evo-row select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:.25rem .4rem}
+.legend{display:flex;flex-wrap:wrap;gap:.8rem;margin-top:.5rem;font-size:.85rem;color:var(--soft)}
+.legend i{display:inline-block;width:.7rem;height:.7rem;border-radius:50%;margin-right:.3rem}
 </style>
 </head>
 <body>
@@ -88,8 +97,7 @@ footer{margin-top:2rem;text-align:center}
 </div>
 <form class="new" id="newTask"><input id="nt" type="text" placeholder="Nova tarefa do dia" aria-label="Nova tarefa" autocomplete="off"><button>Adicionar</button></form>
 <div id="tasks"></div>
-<h2>Progresso por tarefa</h2><div class="chart" id="byTask"></div>
-<h2>Etapas concluídas nos últimos 7 dias</h2><div class="chart" id="week"></div>
+<h2>Evolução</h2><div class="chart"><div class="evo-controls" id="evoControls"></div><div id="evo"></div></div>
 <footer><button id="signout">Sair</button></footer>
 </main>
 <script type="module">
@@ -124,6 +132,7 @@ let S={tasks:[],templates:[]};
 let day=new Date();day.setHours(12,0,0,0);
 let userId=null,db=null,synced=new Map();
 let unsubTasks=null,unsubTemplates=null;
+const openNotes=new Set();
 let searchQuery='',pendingWrites=0,syncError='';
 let tasksReady=false,templatesReady=false,tasksFromCache=true,templatesFromCache=true;
 let tasksPending=false,templatesPending=false;
@@ -183,7 +192,8 @@ function dueOn(template,dateKey){
 }
 
 function ensureRecurringForDay(dateKey){
-  if(!userId||!tasksReady||!templatesReady)return;
+  // só instancia com dados confirmados pelo servidor: evita sobrescrever uma ocorrência já criada em outro aparelho
+  if(!userId||!tasksReady||!templatesReady||tasksFromCache||templatesFromCache)return false;
   let changed=false;
   for(const template of S.templates){
     if(!dueOn(template,dateKey))continue;
@@ -191,19 +201,23 @@ function ensureRecurringForDay(dateKey){
     if(exists)continue;
     const id=`rec_${template.id}_${dateKey}`;
     if(S.tasks.some(t=>t.id===id))continue;
-    const sameDay=S.tasks.filter(t=>t.day===dateKey&&!t.skipped);
     S.tasks.push({
       id,day:dateKey,name:template.name,notes:template.notes||'',
-      priority:priorityOf(template),templateId:template.id,templateInstanceDay:dateKey,
+      priority:priorityOf(template),tags:template.tags||[],templateId:template.id,templateInstanceDay:dateKey,
       steps:(template.steps||[]).map(name=>({id:uid(),name,done:false,at:null}))
     });
     changed=true;
   }
   if(changed)save();
+  return changed;
 }
 
-function makeOccurrence(templateId){
-  return doc(db,'users',userId,'tasks',`rec_${templateId}_${key(day)}`);
+// Exclui o modelo e esta ocorrência + todas as seguintes (data programada >= a desta). As anteriores ficam.
+function deleteSeries(t){
+  const id=t.templateId,from=t.templateInstanceDay||t.day;
+  S.templates=S.templates.filter(x=>x.id!==id);   // antes de salvar: os listeners não recriam nada durante a sincronização
+  trackWrite(deleteDoc(doc(db,'users',userId,'templates',id)));
+  S.tasks=S.tasks.filter(x=>!(x.templateId===id&&(x.templateInstanceDay||x.day)>=from));
 }
 
 function setDayOffset(offset){
@@ -246,8 +260,8 @@ function render(){
       <input type="text" value="${esc(t.name)}" aria-label="Nome da tarefa">
       ${!searchQuery&&t.day<today&&prog(t)<1?'<button data-mv type="button">Mover p/ hoje</button>':''}
       <button class="x" data-del type="button" aria-label="Excluir tarefa">✕</button>
-      <span class="delete-confirm" data-delete-confirm hidden><button type="button" data-confirm-delete>Excluir</button><button type="button" data-cancel-delete>Cancelar</button></span>
-      <button type="button" class="note-toggle" data-notes aria-expanded="false">Notas</button>
+      <span class="delete-confirm" data-delete-confirm hidden>${t.templateId?'<span class="muted">Remove também as próximas repetições.</span>':''}<button type="button" data-confirm-delete>${t.templateId?'Excluir esta e as próximas':'Excluir'}</button><button type="button" data-cancel-delete>Cancelar</button></span>
+      <button type="button" class="note-toggle" data-notes aria-expanded="${openNotes.has(t.id)}">Notas</button>
       <button type="button" class="repeat-toggle" data-repeat-toggle>${template?'Editar repetição':'Repetir'}</button>
     </div>
     ${searchQuery?`<div class="task-tools"><button type="button" data-open-day class="task-date">Dia: ${esc(t.day)}</button></div>`:''}
@@ -257,8 +271,9 @@ function render(){
         <option value="normal"${priority==='normal'?' selected':''}>Normal</option>
         <option value="low"${priority==='low'?' selected':''}>Baixa</option>
       </select></label>
+      <input type="text" class="tags" data-tags value="${esc((t.tags||[]).join(', '))}" placeholder="tags: estudo, treino" aria-label="Tags">
     </div>
-    <textarea class="task-notes" data-notes-field hidden placeholder="Notas da tarefa" aria-label="Notas da tarefa">${esc(t.notes||'')}</textarea>
+    <textarea class="task-notes" data-notes-field${openNotes.has(t.id)?'':' hidden'} placeholder="Notas da tarefa" aria-label="Notas da tarefa">${esc(t.notes||'')}</textarea>
     <div class="repeat-panel" data-repeat-panel hidden>
       <label>Repetir
         <select data-repeat-type>
@@ -282,9 +297,15 @@ function render(){
 
     el.querySelector('.th input').onchange=e=>{t.name=e.target.value.trim()||t.name;save();render()};
     const noteBtn=el.querySelector('[data-notes]'),noteField=el.querySelector('[data-notes-field]');
-    noteBtn.onclick=()=>{noteField.hidden=!noteField.hidden;noteBtn.setAttribute('aria-expanded',String(!noteField.hidden));if(!noteField.hidden)noteField.focus()};
+    noteBtn.onclick=()=>{noteField.hidden=!noteField.hidden;noteField.hidden?openNotes.delete(t.id):openNotes.add(t.id);noteBtn.setAttribute('aria-expanded',String(!noteField.hidden));if(!noteField.hidden)noteField.focus()};
     noteField.onchange=e=>{t.notes=e.target.value;save()};
     el.querySelector('.priority').onchange=e=>{t.priority=e.target.value;save();render()};
+    el.querySelector('[data-tags]').onchange=e=>{
+      t.tags=[...new Set(e.target.value.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean))];
+      const tp=S.templates.find(x=>x.id===t.templateId);
+      if(tp){tp.tags=t.tags;trackWrite(setDoc(doc(db,'users',userId,'templates',tp.id),tp))}
+      save();render()
+    };
 
     const openDay=el.querySelector('[data-open-day]');
     if(openDay)openDay.onclick=()=>{day=new Date(t.day+'T12:00:00');searchQuery='';$('searchInput').value='';$('searchBox').hidden=true;render()};
@@ -293,7 +314,7 @@ function render(){
     del.onclick=()=>{confirmBox.hidden=false;del.hidden=true};
     el.querySelector('[data-cancel-delete]').onclick=()=>{confirmBox.hidden=true;del.hidden=false};
     el.querySelector('[data-confirm-delete]').onclick=()=>{
-      if(t.templateId)t.skipped=true;
+      if(t.templateId)deleteSeries(t);
       else S.tasks=S.tasks.filter(x=>x!==t);
       save();render()
     };
@@ -323,7 +344,7 @@ function render(){
       if(type==='custom'&&!days.length){alert('Escolha pelo menos um dia da semana.');return}
       const id=t.templateId||uid();
       t.templateId=id;t.templateInstanceDay=t.templateInstanceDay||t.day;
-      const nextTemplate={id,name:t.name,notes:t.notes||'',priority:priorityOf(t),steps:t.steps.map(s=>s.name),type,weekdays:days,startDay:template?.startDay||t.day,active:true};
+      const nextTemplate={id,name:t.name,notes:t.notes||'',priority:priorityOf(t),tags:t.tags||[],steps:t.steps.map(s=>s.name),type,weekdays:days,startDay:template?.startDay||t.day,active:true};
       S.templates=[...S.templates.filter(x=>x.id!==id),nextTemplate];
       trackWrite(setDoc(doc(db,'users',userId,'templates',id),nextTemplate));
       save();render()
@@ -340,19 +361,50 @@ function render(){
     el.querySelector('.add').onsubmit=e=>{e.preventDefault();const v=e.target[0].value.trim();if(!v)return;t.steps.push({id:uid(),name:v,done:false,at:null});save();render()};
     $('tasks').appendChild(el)
   });
-  charts(list)
+  evolution()
 }
 
-function charts(list){
-  if(!list.length)$('byTask').innerHTML='<p class="empty">Sem tarefas neste dia.</p>';
-  else{
-    const h=list.length*30+6;
-    $('byTask').innerHTML=`<svg viewBox="0 0 400 ${h}">${list.map((t,i)=>{const y=i*30+4,w=prog(t)*220;return `<text x="0" y="${y+15}">${esc(t.name.length>18?t.name.slice(0,17)+'…':t.name)}</text><rect x="140" y="${y+4}" width="220" height="14" rx="7" fill="var(--line)"/><rect x="140" y="${y+4}" width="${w}" height="14" rx="7" fill="${prog(t)===1?'var(--ok)':'var(--acc)'}"/><text x="400" y="${y+15}" text-anchor="end">${Math.round(prog(t)*100)}%</text>`}).join('')}</svg>`
-  }
-  const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return d});
-  const counts=days.map(d=>S.tasks.filter(t=>!t.skipped).flatMap(t=>t.steps||[]).filter(s=>s.done&&s.at===key(d)).length);
-  const max=Math.max(1,...counts),bw=40,gap=(400-7*bw)/6;
-  $('week').innerHTML=`<svg viewBox="0 0 400 150">${counts.map((c,i)=>{const x=i*(bw+gap),hh=c/max*100;return `<rect x="${x}" y="${115-hh}" width="${bw}" height="${hh}" rx="6" fill="${i===6?'var(--ok)':'var(--acc)'}" opacity="${c?1:.25}"/><text x="${x+bw/2}" y="${108-hh}" text-anchor="middle">${c||''}</text><text x="${x+bw/2}" y="138" text-anchor="middle">${days[i].toLocaleDateString('pt-BR',{weekday:'short'}).replace('.','')}</text>`}).join('')}</svg>`
+// Evolução: uma linha por tag selecionada (sem seleção = tudo numa linha só)
+const evo={tags:new Set(),metric:'steps',days:30};
+const COLORS=['#3E7B4F','#C8412B','#3B6EA8','#C9972B','#7A4E9C','#2F8F9D'];
+function evolution(){
+  const live=S.tasks.filter(t=>!t.skipped);
+  const allTags=[...new Set(live.flatMap(t=>t.tags||[]))].sort();
+  [...evo.tags].forEach(g=>{if(!allTags.includes(g))evo.tags.delete(g)});
+  const sel=[...evo.tags],groups=sel.length?sel:[null];
+  const dayKeys=[...Array(evo.days)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-(evo.days-1)+i);return key(d)});
+  const series=groups.map((g,gi)=>{
+    const ts=live.filter(t=>!g||(t.tags||[]).includes(g));
+    const pts=dayKeys.map(k=>{
+      if(evo.metric==='steps')return ts.flatMap(t=>t.steps||[]).filter(s=>s.done&&s.at===k).length;
+      const dt=ts.filter(t=>t.day===k&&(t.steps||[]).length);
+      if(evo.metric==='tasks')return dt.filter(t=>prog(t)===1).length;
+      const all=dt.flatMap(t=>t.steps);
+      return all.length?Math.round(all.filter(s=>s.done).length/all.length*100):null;   // sem dados = lacuna na linha
+    });
+    return {name:g||'Tudo',color:COLORS[gi%COLORS.length],pts};
+  });
+  const opt=(v,l,cur)=>`<option value="${v}"${v==cur?' selected':''}>${l}</option>`;
+  $('evoControls').innerHTML=`<div class="chips">${allTags.length?allTags.map(g=>`<button type="button" class="chip" data-tag="${esc(g)}" aria-pressed="${evo.tags.has(g)}">${esc(g)}</button>`).join(''):'<span class="muted">Adicione tags nas tarefas (ex.: estudo, treino) para filtrar.</span>'}</div>
+    <div class="evo-row"><select id="evoMetric" aria-label="Métrica">${opt('steps','Etapas concluídas',evo.metric)}${opt('tasks','Tarefas concluídas',evo.metric)}${opt('pct','% de conclusão',evo.metric)}</select><select id="evoDays" aria-label="Período">${opt(7,'7 dias',evo.days)}${opt(30,'30 dias',evo.days)}${opt(90,'90 dias',evo.days)}</select></div>`;
+  $('evoControls').querySelectorAll('[data-tag]').forEach(b=>b.onclick=()=>{const g=b.dataset.tag;evo.tags.has(g)?evo.tags.delete(g):evo.tags.add(g);evolution()});
+  $('evoMetric').onchange=e=>{evo.metric=e.target.value;evolution()};
+  $('evoDays').onchange=e=>{evo.days=+e.target.value;evolution()};
+
+  const W=400,H=190,L=32,R=10,T=10,B=24,unit=evo.metric==='pct'?'%':'';
+  const max=evo.metric==='pct'?100:Math.max(1,...series.flatMap(s=>s.pts.filter(v=>v!=null)));
+  const X=i=>L+(evo.days>1?i/(evo.days-1):0)*(W-L-R),Y=v=>T+(1-v/max)*(H-T-B);
+  const fmt=k=>k.slice(8)+'/'+k.slice(5,7);
+  const grid=[0,.5,1].map(f=>{const y=Y(max*f);return `<line x1="${L}" x2="${W-R}" y1="${y}" y2="${y}" stroke="var(--line)"/><text x="${L-4}" y="${y+4}" text-anchor="end">${Math.round(max*f)}${unit}</text>`}).join('');
+  const xl=[0,Math.floor((evo.days-1)/2),evo.days-1].map((i,n)=>`<text x="${X(i)}" y="${H-6}" text-anchor="${n===0?'start':n===2?'end':'middle'}">${fmt(dayKeys[i])}</text>`).join('');
+  const lines=series.map(s=>{
+    let d='',pen=false;
+    s.pts.forEach((v,i)=>{if(v==null){pen=false;return}d+=(pen?'L':'M')+X(i).toFixed(1)+' '+Y(v).toFixed(1)+' ';pen=true});
+    const dots=evo.days<=30?s.pts.map((v,i)=>v==null?'':`<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="${s.color}"><title>${fmt(dayKeys[i])}: ${v}${unit}</title></circle>`).join(''):'';
+    return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>${dots}`;
+  }).join('');
+  const legend=sel.length>1?`<div class="legend">${series.map(s=>`<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`:'';
+  $('evo').innerHTML=`<svg viewBox="0 0 ${W} ${H}">${grid}${xl}${lines}</svg>${legend}`;
 }
 
 $('newTask').onsubmit=e=>{
@@ -367,6 +419,7 @@ $('closeSearch').onclick=()=>{$('searchBox').hidden=true;$('searchInput').value=
 function openSearch(){$('searchBox').hidden=false;$('searchInput').focus()}
 document.addEventListener('keydown',e=>{
   if(e.target.matches('input,textarea,select,[contenteditable="true"]'))return;
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
   if(e.key==='n'||e.key==='N'){e.preventDefault();$('nt').focus()}
   else if(e.key==='/'){e.preventDefault();openSearch()}
   else if(e.key==='ArrowLeft'){e.preventDefault();setDayOffset(-1)}
@@ -422,14 +475,20 @@ if(!firebaseConfig.apiKey){
     unsubTasks=onSnapshot(collection(db,'users',userId,'tasks'),{includeMetadataChanges:true},snap=>{
       const incoming=snap.docs.map(d=>d.data());
       synced=new Map(incoming.map(t=>[t.id,JSON.stringify(t)]));
-      if(JSON.stringify(incoming)!==JSON.stringify(S.tasks))S.tasks=incoming;
+      const first=!tasksReady,changed=JSON.stringify(incoming)!==JSON.stringify(S.tasks);
+      if(changed)S.tasks=incoming;
       tasksReady=true;tasksFromCache=snap.metadata.fromCache;tasksPending=snap.metadata.hasPendingWrites;
-      ensureRecurringForDay(key(day));render();updateSync()
+      const created=ensureRecurringForDay(key(day));
+      if(first||changed||created)render();
+      updateSync()
     },error=>{syncError=error?.code||'tasks-listener-error';console.error(error);updateSync()});
     unsubTemplates=onSnapshot(collection(db,'users',userId,'templates'),{includeMetadataChanges:true},snap=>{
-      S.templates=snap.docs.map(d=>d.data());
+      const incoming=snap.docs.map(d=>d.data()),first=!templatesReady,changed=JSON.stringify(incoming)!==JSON.stringify(S.templates);
+      if(changed)S.templates=incoming;
       templatesReady=true;templatesFromCache=snap.metadata.fromCache;templatesPending=snap.metadata.hasPendingWrites;
-      ensureRecurringForDay(key(day));render();updateSync()
+      const created=ensureRecurringForDay(key(day));
+      if(first||changed||created)render();
+      updateSync()
     },error=>{syncError=error?.code||'templates-listener-error';console.error(error);updateSync()})
   })
 }
