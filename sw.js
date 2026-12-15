@@ -1,6 +1,6 @@
 // Cache do app, SDK do Firebase e fontes.
 // Tráfego do Firestore/Auth não é interceptado.
-const CACHE = 'tarefas-v4';
+const CACHE = 'tarefas-v5';
 const ok = u =>
   u.origin === location.origin ||
   u.href.startsWith('https://www.gstatic.com/firebasejs/') ||
