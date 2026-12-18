@@ -1,13 +1,11 @@
-# Tarefas de bolso
+# manejadorDeTarefas
+
 
 Gerenciador de tarefas diário, instalável como app (PWA), que funciona offline e sincroniza entre celular e notebook. Cada tarefa tem etapas, notas, prioridade, tags e repetição, e o progresso aparece num gráfico de evolução por tag.
 
 **Demo:** https://d-utraz.github.io/tarefas/
 
-> A demo exige login com Google e o banco é restrito à conta do autor (regras do Firestore por UID). Você consegue abrir o app, mas não vai ver nem gravar dados. Para testar com a sua conta, faça um fork e configure o seu próprio projeto Firebase (veja [Rodando com o seu Firebase](#rodando-com-o-seu-firebase)).
-
-<!-- Adicione uma captura de tela ou GIF em docs/ e descomente a linha abaixo -->
-<!-- ![Tarefas de bolso](docs/screenshot.png) -->
+> A demo exige login com Google e o banco é restrito à conta do autor (regras do Firestore por UID). Você consegue abrir o app, mas não vai ver nem gravar dados. Para testar com a sua conta, faça um fork e configure o seu próprio projeto Firebase
 
 ## Funcionalidades
 
@@ -80,12 +78,6 @@ Ao publicar uma versão nova, incremente o `CACHE` no `sw.js` (`tarefas-v5`, `ta
 - O `firebaseConfig` é público por natureza; a proteção dos dados vem das **regras do Firestore**, que só permitem acesso ao documento do próprio usuário (e, neste projeto, apenas ao UID do autor).
 - Todo texto digitado é escapado antes de entrar no HTML.
 - Não guarde informações sensíveis (senhas, documentos, cartões) no app.
-
-## Próximos passos
-
-- Campo numérico por etapa (carga, minutos, páginas) e métrica de soma no gráfico.
-- Exportar e importar JSON.
-- Heatmap anual e streak de dias concluídos.
 
 ## Autor
 
